@@ -23,6 +23,7 @@ import { TODO_TOOLS, TODO_TOOL_NAMES, createTodoStore, handleTodoToolCall } from
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { addDecision, addPitfall, compileContextPack, loadDecisions, loadPitfalls, updateProductRegistry } from '../registry/compile.mjs';
 import { computeCochangeHints } from './cochange.mjs';
+import { planDiffMutants, runDiffMutationGate } from './mutate.mjs';
 
 const HERE = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const DEFAULT_REG_DIR = resolve(HERE, '../registry');
@@ -193,6 +194,21 @@ export const MCP_TOOLS = [
             afterNote: { type: 'string', description: '1-line summary of the fixed/after state.' },
           },
         },
+      },
+    },
+  },
+  {
+    name: 'wl_mutate_diff',
+    description: 'Run the fast diff-scoped AST/polyglot Mutation Proof Gate against a commit range (or taskId) inside an isolated temp worktree to catch weak/theater tests that pass even when newly added logic is sabotaged. Optionally attaches mutationReport to task.pow.diffAudit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Optional taskId to read baseSha/commitSha from task.pow and attach the resulting mutationReport onto diffAudit.' },
+        baseSha: { type: 'string', description: 'Base commit SHA (defaults to task.pow.baseSha or HEAD~1).' },
+        commitSha: { type: 'string', description: 'Head commit SHA (defaults to task.pow.commitSha or HEAD).' },
+        testFiles: { type: 'array', items: { type: 'string' }, description: 'Optional repo-relative test file paths to run.' },
+        testCommand: { type: 'string', description: 'Optional explicit shell test command to run in the isolated worktree.' },
+        maxMutants: { type: 'number', description: 'Max surgical diff mutants to evaluate (default 6, max 20).' },
       },
     },
   },
@@ -1101,6 +1117,11 @@ export class ControlPlane {
         const cochangeReviewHints = Array.isArray(cochangeHints) && cochangeHints.length
           ? cochangeHints.map((h) => h.message)
           : undefined;
+        const mutSurvivors = topReview[0]?.pow?.diffAudit?.mutationReport?.survivors;
+        const mutationReviewHints = Array.isArray(mutSurvivors) && mutSurvivors.length
+          ? mutSurvivors.map((s) => s.message)
+          : undefined;
+        const testCoverageWarning = topReview[0]?.pow?.diffAudit?.testCoverageWarning || undefined;
         return {
           nextTask: next,
           reviewCandidates: topReview,
@@ -1109,6 +1130,8 @@ export class ControlPlane {
           unreadMail,
           ...(polishRubric ? { polishRubric } : {}),
           ...(cochangeReviewHints ? { cochangeReviewHints } : {}),
+          ...(mutationReviewHints ? { mutationReviewHints } : {}),
+          ...(testCoverageWarning ? { testCoverageWarning } : {}),
         };
       }
 
@@ -1252,10 +1275,21 @@ export class ControlPlane {
               }
             }
             const cochangeHints = computeCochangeHints(repoDir, changedFiles, { historyRef: args.baseSha });
+            let mutableLogicPoints = 0;
+            let testCoverageWarning = null;
+            try {
+              const mutPlan = planDiffMutants({ repoDir, baseSha: args.baseSha, commitSha: args.commitSha, maxMutants: 12 });
+              mutableLogicPoints = mutPlan.mutants.length;
+              if (mutableLogicPoints >= 3 && mutPlan.testFiles.length === 0) {
+                testCoverageWarning = `Diff added ${mutableLogicPoints} high-risk logic branches/boundaries across ${mutPlan.prodFiles.length} file(s) with 0 unit test files modified — reviewer should verify test coverage or run wl_mutate_diff.`;
+              }
+            } catch { /* non-blocking advisory */ }
             diffAudit = {
               passed: true,
               filesChanged: changedFiles.length,
               files: changedFiles.slice(0, 30),
+              ...(mutableLogicPoints > 0 ? { mutableLogicPoints } : {}),
+              ...(testCoverageWarning ? { testCoverageWarning } : {}),
               ...(cochangeHints.length ? { cochangeHints } : {}),
             };
           } catch { /* commit/baseSha not in local repo (e.g. unit test) */ }
@@ -2029,7 +2063,7 @@ export class ControlPlane {
 
 export async function handleJsonRpcAsync(plane, msg) {
   const { id, method, params } = msg || {};
-  const _asyncTools = new Set(['wl_web_search', 'wl_web_browse', 'wl_brain_query', 'wl_brain_supersede', 'wl_brain_link', 'wl_brain_audit', 'wl_request_ceo_call']);
+  const _asyncTools = new Set(['wl_web_search', 'wl_web_browse', 'wl_brain_query', 'wl_brain_supersede', 'wl_brain_link', 'wl_brain_audit', 'wl_request_ceo_call', 'wl_mutate_diff']);
   if (method === 'tools/call' && CXO_TOOL_NAMES.has(params?.name)) {
     try {
       const out = await handleCxoToolCall({ name: params.name, args: params?.arguments || {}, plane });
@@ -2051,6 +2085,31 @@ export async function handleJsonRpcAsync(plane, msg) {
       else if (params.name === 'wl_brain_link') out = _brain.linkNodes(a);
       else if (params.name === 'wl_brain_audit') out = _brain.auditContradictions();
       else if (params.name === 'wl_request_ceo_call') out = _meet.createCallRequest(a);
+      else if (params.name === 'wl_mutate_diff') {
+        const st = plane.load();
+        const task = a.taskId ? (st.tasks || []).find((t) => t.id === a.taskId) : null;
+        if (a.taskId && !task) throw new Error(`Unknown taskId: ${a.taskId}`);
+        const baseSha = a.baseSha || task?.pow?.baseSha || 'HEAD~1';
+        const commitSha = a.commitSha || task?.pow?.commitSha || 'HEAD';
+        const maxMutants = Math.max(1, Math.min(20, Number(a.maxMutants) || 6));
+        out = await runDiffMutationGate({
+          repoDir: plane.repoDir || process.cwd(),
+          baseSha,
+          commitSha,
+          testFiles: Array.isArray(a.testFiles) ? a.testFiles : null,
+          testCommand: a.testCommand || null,
+          maxMutants,
+        });
+        if (task) {
+          const fresh = plane.load();
+          const ft = (fresh.tasks || []).find((t) => t.id === task.id);
+          if (ft && ft.pow) {
+            ft.pow.diffAudit = { ...(ft.pow.diffAudit || { passed: true }), mutationReport: out };
+            ft.updatedAt = new Date().toISOString();
+            plane.save(fresh);
+          }
+        }
+      }
       return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] } };
     } catch (err) {
       return { jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: err?.message || String(err) }] } };

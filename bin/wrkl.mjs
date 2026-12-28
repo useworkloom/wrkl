@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import { buildDefaultConfig, loadConfig } from '../src/config.mjs';
 import { startStudioServer } from '../src/studio/server.mjs';
 import { startStdioMcpServer } from '../src/mcp/server.mjs';
+import { runDiffMutationGate } from '../src/mcp/mutate.mjs';
 
 const args = process.argv.slice(2);
 const cmd = args[0] || '--help';
@@ -26,6 +27,7 @@ Usage:
   wrkl demo [--port <4310>]    Launch wrkl v1.0 Studio with seeded wave, To-Dos & Pulses (zero keys)
   wrkl up   [--dir <path>]     Start wrkl MCP control plane (/mcp) + Studio UI
   wrkl mcp  [--dir <path>]     Run stdio MCP server sharing the exact same .wrkl/data/mcp store as wrkl up
+  wrkl mutate [--base <sha>]   Run the fast diff-scoped Mutation Proof Gate to catch weak/theater tests
   wrkl share [--port <4310>]   Expose local Studio privately to tablets/phones (Tailscale or Cloudflare)
   wrkl status [--port <4310>]  Inspect running wrkl server health & telemetry
 `);
@@ -313,10 +315,22 @@ async function cmdStatus() {
   }
 }
 
+async function cmdMutate() {
+  const dir = resolve(getFlag('--dir', process.cwd()));
+  const baseSha = getFlag('--base', 'HEAD~1');
+  const commitSha = getFlag('--head', 'HEAD');
+  const testCommand = getFlag('--test', null);
+  const maxMutants = Math.max(1, Math.min(20, Number(getFlag('--max', '6')) || 6));
+  const report = await runDiffMutationGate({ repoDir: dir, baseSha, commitSha, testCommand, maxMutants });
+  console.log(JSON.stringify(report, null, 2));
+  if (!report.ok || report.survived > 0) process.exit(1);
+}
+
 if (cmd === 'init') await cmdInit();
 else if (cmd === 'demo') await cmdDemo();
 else if (cmd === 'up') await cmdUp();
 else if (cmd === 'mcp') await cmdMcp();
+else if (cmd === 'mutate') await cmdMutate();
 else if (cmd === 'share') await cmdShare();
 else if (cmd === 'status') await cmdStatus();
 else printHelp();
