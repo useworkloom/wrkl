@@ -22,6 +22,7 @@ import { CXO_TOOL_NAMES, handleCxoToolCall } from '../departments/cxo-tools.mjs'
 import { TODO_TOOLS, TODO_TOOL_NAMES, createTodoStore, handleTodoToolCall } from '../departments/todos.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { addDecision, addPitfall, compileContextPack, loadDecisions, loadPitfalls, updateProductRegistry } from '../registry/compile.mjs';
+import { computeCochangeHints } from './cochange.mjs';
 
 const HERE = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const DEFAULT_REG_DIR = resolve(HERE, '../registry');
@@ -1096,7 +1097,19 @@ export class ControlPlane {
           'Real-user resilience: double-click fires once, refresh preserves state, no stuck spinners.',
           'Visual craft: verify spacing, alignment, contrast, and typography via beforeAfter screenshots.',
         ] : undefined;
-        return { nextTask: next, reviewCandidates: topReview, needsLead, needsCto, unreadMail, ...(polishRubric ? { polishRubric } : {}) };
+        const cochangeHints = topReview[0]?.pow?.diffAudit?.cochangeHints;
+        const cochangeReviewHints = Array.isArray(cochangeHints) && cochangeHints.length
+          ? cochangeHints.map((h) => h.message)
+          : undefined;
+        return {
+          nextTask: next,
+          reviewCandidates: topReview,
+          needsLead,
+          needsCto,
+          unreadMail,
+          ...(polishRubric ? { polishRubric } : {}),
+          ...(cochangeReviewHints ? { cochangeReviewHints } : {}),
+        };
       }
 
       case 'wl_task_claim': {
@@ -1238,7 +1251,13 @@ export class ControlPlane {
                 };
               }
             }
-            diffAudit = { passed: true, filesChanged: changedFiles.length, files: changedFiles.slice(0, 30) };
+            const cochangeHints = computeCochangeHints(repoDir, changedFiles, { historyRef: args.baseSha });
+            diffAudit = {
+              passed: true,
+              filesChanged: changedFiles.length,
+              files: changedFiles.slice(0, 30),
+              ...(cochangeHints.length ? { cochangeHints } : {}),
+            };
           } catch { /* commit/baseSha not in local repo (e.g. unit test) */ }
         }
 
