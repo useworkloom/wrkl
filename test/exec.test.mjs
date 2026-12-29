@@ -44,6 +44,12 @@ test('wrkl exec tools: list, write, read, edit with hint, grep, bash, and arena 
     const okBash = await executeTool(dir, 'bash', { command: 'node -e "console.log(2+2)"' });
     assert.equal(okBash.ok, true);
     assert.match(okBash.output, /4/);
+    assert.equal(okBash.verified, true);
+
+    // Read-only listing (ls -la / cat) must NOT falsely clear the pre-finish verification gate
+    const lsOnly = await executeTool(dir, 'bash', { command: 'ls -la src/math.js' });
+    assert.equal(lsOnly.ok, true);
+    assert.equal(lsOnly.verified, false);
 
     // Detached background server holding stdout open MUST NOT hang bash tool
     const t0 = Date.now();

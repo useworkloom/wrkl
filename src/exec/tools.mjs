@@ -271,15 +271,17 @@ async function runBash(workspaceDir, args, opts = {}) {
   if (res.stderr) parts.push(`--- stderr ---\n${res.stderr.trimEnd()}`);
   if (!res.stdout && !res.stderr) parts.push('(no output)');
 
-  // Heuristic: commands that write/modify files count as mutating; pure test/verify runs count as verification
-  const looksLikeVerify = /\b(pytest|unittest|go\s+test|cargo\s+test|npm\s+test|pnpm\s+test|vitest|jest|node\s+--test|python3?\s+-m\s+pytest|python3?\s+.*test|make\s+test|ctest|phpunit|rspec|mvn\s+test|gradle\s+test|check|verify|curl\s+|diff\s+|git\s+diff|git\s+status|ls\s+-|cat\s+|head\s+|tail\s+|grep\s+|wc\s+)\b/i.test(command);
+  // Heuristic: only genuine execution/test/build/verification commands clear the pre-finish verify gate
+  // (mere read-only listing/printing like ls/cat/head/tail/wc must NOT bypass execution verification).
+  const looksLikeMutation = /(?:^|\s|&&|\|\||;)(?:tee\b|sed\s+-i|cp\s+|mv\s+|chmod\s+|python3?\s+.*open\(|cat\s+.*>|echo\s+.*>)/i.test(command);
+  const looksLikeVerify = /\b(pytest|unittest|go\s+test|cargo\s+(?:test|check)|npm\s+test|pnpm\s+test|vitest|jest|node\s+--test|python3?|node|make|ctest|phpunit|rspec|mvn\s+test|gradle\s+test|tsc|g\+\+|gcc|rustc|check|verify|curl|diff)\b|\.\/[a-zA-Z0-9_.-]+/i.test(command);
 
   return {
     ok: res.code === 0 && !res.timedOut,
     output: smartTruncate(parts.join('\n'), 16000),
     exitCode: res.code,
-    mutated: false,
-    verified: looksLikeVerify && res.code === 0,
+    mutated: looksLikeMutation,
+    verified: looksLikeVerify && !looksLikeMutation && res.code === 0,
   };
 }
 

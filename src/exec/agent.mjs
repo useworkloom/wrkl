@@ -25,8 +25,9 @@ Operating protocol:
 4. Independent verification before finishing (mandatory):
    - Before ending with no tool calls, re-read the original task prompt word-for-word and verify EVERY literal requirement against what is actually on disk (exact file paths, exact syntax/prefixes/flags/exit statements, exact numeric/length bounds, formatting, permissions, exit codes), not against what you remember writing.
    - Prefer verifying domain/numeric constraints with installed standard libraries or tools in the environment (not only a hand-rolled approximation), and keep values comfortably inside required tolerances rather than sitting on the boundary.
+   - When porting or re-implementing an existing reference model, script, or algorithm in another language, test numerical equivalence directly against the original reference on multiple diverse inputs (not only one sample input) so exact input preprocessing, scaling, tensor shapes, and outputs match.
    - Check completeness and multiplicity: if a task asks for all valid answers/solutions or multiple outputs, explicitly verify you have not missed any additional valid solution.
-   - Run what can be run the exact way it will be used, including boundary and edge cases (< vs <=, empty inputs, idempotency, accuracy thresholds).
+   - Run what can be run the exact way it will be used AFTER your final edit (including boundary and edge cases: < vs <=, empty inputs, idempotency, accuracy thresholds).
 5. Avoid thrashing: if a command fails, diagnose the exact root cause before acting again rather than repeating identical commands.`;
 
 /** Approximate list prices per 1M tokens (used for local cost estimation when proxy doesn't return cost). */
