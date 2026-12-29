@@ -24,6 +24,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { addDecision, addPitfall, compileContextPack, loadDecisions, loadPitfalls, updateProductRegistry } from '../registry/compile.mjs';
 import { computeCochangeHints } from './cochange.mjs';
 import { planDiffMutants, runDiffMutationGate } from './mutate.mjs';
+import { EngineeringKernel, syncRepoRuleFiles, wrklBlame, wrklStats } from '../kernel/index.mjs';
 
 const HERE = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const DEFAULT_REG_DIR = resolve(HERE, '../registry');
@@ -209,6 +210,116 @@ export const MCP_TOOLS = [
         testFiles: { type: 'array', items: { type: 'string' }, description: 'Optional repo-relative test file paths to run.' },
         testCommand: { type: 'string', description: 'Optional explicit shell test command to run in the isolated worktree.' },
         maxMutants: { type: 'number', description: 'Max surgical diff mutants to evaluate (default 6, max 20).' },
+      },
+    },
+  },
+  {
+    name: 'wl_kernel_repo_register',
+    description: 'Register a repository (any language: TS, Python, Go, Rust) and its Ring-1/2/3 deploy connectors inside the wrkl v2 Multi-Repo Engineering OS.',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'path'],
+      properties: {
+        id: { type: 'string' },
+        name: { type: 'string' },
+        path: { type: 'string' },
+        language: { type: 'string' },
+        defaultBranch: { type: 'string' },
+        verifyCommand: { type: 'string' },
+        deploy: { type: 'object' },
+      },
+    },
+  },
+  {
+    name: 'wl_kernel_team_size',
+    description: 'CXO Sizing Tool: analyze an initiative across registered repos, recommend Small/Medium/Large team composition & empirical best model from the Fluid Pool.',
+    inputSchema: {
+      type: 'object',
+      required: ['title'],
+      properties: {
+        title: { type: 'string' },
+        repoIds: { type: 'array', items: { type: 'string' } },
+        estimatedTasks: { type: 'number' },
+        riskLevel: { type: 'string', enum: ['low', 'normal', 'high'] },
+        budgetCapUsd: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'wl_kernel_team_spawn',
+    description: 'Create a durable SQLite WAL Run and dynamically lease a team from the Fluid Resource Pool with an enforced per-run USD budget cap.',
+    inputSchema: {
+      type: 'object',
+      required: ['title'],
+      properties: {
+        cxoId: { type: 'string' },
+        initiative: { type: 'string' },
+        title: { type: 'string' },
+        repoIds: { type: 'array', items: { type: 'string' } },
+        sizeTier: { type: 'string', enum: ['S', 'M', 'L'] },
+        budgetCapUsd: { type: 'number' },
+        estimatedTasks: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'wl_kernel_deploy',
+    description: 'Trigger a Ring-gated CI/CD deploy for a registered repo (Ring 1 staging auto, Ring 2 canary auto + rollback on failed probe, Ring 3 production waits for human owner approval).',
+    inputSchema: {
+      type: 'object',
+      required: ['runId', 'repoId', 'environment'],
+      properties: {
+        runId: { type: 'string' },
+        repoId: { type: 'string' },
+        environment: { type: 'string', enum: ['staging', 'canary', 'production'] },
+        commitSha: { type: 'string' },
+        requestedBy: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'wl_kernel_deploy_approve',
+    description: 'Owner/Human-only 1-click approval to execute a pending Ring-3 production deploy.',
+    inputSchema: {
+      type: 'object',
+      required: ['deployId', 'approver'],
+      properties: {
+        deployId: { type: 'string' },
+        approver: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'wl_kernel_blame',
+    description: 'Line-level AI vs human attribution (`git notes --ref=wrkl`) showing model, agent, reviewer, mutation kill rate, and USD cost.',
+    inputSchema: {
+      type: 'object',
+      required: ['filePath'],
+      properties: {
+        repoId: { type: 'string' },
+        filePath: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'wl_kernel_stats',
+    description: 'Repo-wide AI vs human commit attribution, spend by model, and closed-loop Cost x Quality model routing recommendations.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoId: { type: 'string' },
+        language: { type: 'string' },
+        limit: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'wl_kernel_sync_rules',
+    description: 'Sync .wrkl/registry decisions & recurring pitfalls cleanly into AGENTS.md and CLAUDE.md without overwriting user sections.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targets: { type: 'array', items: { type: 'string' } },
       },
     },
   },
@@ -2063,7 +2174,12 @@ export class ControlPlane {
 
 export async function handleJsonRpcAsync(plane, msg) {
   const { id, method, params } = msg || {};
-  const _asyncTools = new Set(['wl_web_search', 'wl_web_browse', 'wl_brain_query', 'wl_brain_supersede', 'wl_brain_link', 'wl_brain_audit', 'wl_request_ceo_call', 'wl_mutate_diff']);
+  const _asyncTools = new Set([
+    'wl_web_search', 'wl_web_browse', 'wl_brain_query', 'wl_brain_supersede', 'wl_brain_link', 'wl_brain_audit',
+    'wl_request_ceo_call', 'wl_mutate_diff',
+    'wl_kernel_repo_register', 'wl_kernel_team_size', 'wl_kernel_team_spawn',
+    'wl_kernel_deploy', 'wl_kernel_deploy_approve', 'wl_kernel_blame', 'wl_kernel_stats', 'wl_kernel_sync_rules',
+  ]);
   if (method === 'tools/call' && CXO_TOOL_NAMES.has(params?.name)) {
     try {
       const out = await handleCxoToolCall({ name: params.name, args: params?.arguments || {}, plane });
@@ -2108,6 +2224,26 @@ export async function handleJsonRpcAsync(plane, msg) {
             ft.updatedAt = new Date().toISOString();
             plane.save(fresh);
           }
+        }
+      } else if (params.name.startsWith('wl_kernel_')) {
+        const _kernel = plane._kernel || (plane._kernel = new EngineeringKernel({ dataDir: join(plane.dataDir, 'kernel') }));
+        if (params.name === 'wl_kernel_repo_register') out = _kernel.registerRepo(a);
+        else if (params.name === 'wl_kernel_team_size') out = _kernel.sizeInitiative(a);
+        else if (params.name === 'wl_kernel_team_spawn') out = _kernel.startInitiativeAndLeaseTeam(a);
+        else if (params.name === 'wl_kernel_deploy') out = await _kernel.requestDeploy(a);
+        else if (params.name === 'wl_kernel_deploy_approve') out = await _kernel.approveProductionDeploy(a);
+        else if (params.name === 'wl_kernel_blame') out = a.repoId ? _kernel.blame(a.repoId, a.filePath) : wrklBlame(plane.repoDir || process.cwd(), a.filePath);
+        else if (params.name === 'wl_kernel_stats') {
+          const gitStats = a.repoId ? _kernel.stats(a.repoId, { limit: a.limit || 200 }) : wrklStats(plane.repoDir || process.cwd(), { limit: a.limit || 200 });
+          const routing = _kernel.journal.recommendModel({ language: a.language || null });
+          out = { ...gitStats, pool: _kernel.journal.poolStatus(_kernel.poolCapacity), modelRouting: routing };
+        } else if (params.name === 'wl_kernel_sync_rules') {
+          out = syncRepoRuleFiles({
+            repoDir: plane.repoDir || process.cwd(),
+            decisions: loadDecisions(plane.regDir),
+            pitfalls: loadPitfalls(plane.regDir),
+            targets: Array.isArray(a.targets) && a.targets.length ? a.targets : ['AGENTS.md', 'CLAUDE.md'],
+          });
         }
       }
       return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] } };

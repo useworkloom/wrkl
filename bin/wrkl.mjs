@@ -15,6 +15,8 @@ import { buildDefaultConfig, loadConfig } from '../src/config.mjs';
 import { startStudioServer } from '../src/studio/server.mjs';
 import { startStdioMcpServer } from '../src/mcp/server.mjs';
 import { runDiffMutationGate } from '../src/mcp/mutate.mjs';
+import { wrklBlame, wrklStats, syncRepoRuleFiles } from '../src/kernel/index.mjs';
+import { loadDecisions, loadPitfalls } from '../src/registry/compile.mjs';
 
 const args = process.argv.slice(2);
 const cmd = args[0] || '--help';
@@ -28,6 +30,9 @@ Usage:
   wrkl up   [--dir <path>]     Start wrkl MCP control plane (/mcp) + Studio UI
   wrkl mcp  [--dir <path>]     Run stdio MCP server sharing the exact same .wrkl/data/mcp store as wrkl up
   wrkl mutate [--base <sha>]   Run the fast diff-scoped Mutation Proof Gate to catch weak/theater tests
+  wrkl blame <file>            Show line-level AI vs human attribution, model, mutation score & cost
+  wrkl stats [--limit <200>]   Show repo-wide AI vs human commits, spend & mutation kill rate by model
+  wrkl sync-rules              Sync .wrkl/registry decisions & pitfalls into AGENTS.md and CLAUDE.md
   wrkl share [--port <4310>]   Expose local Studio privately to tablets/phones (Tailscale or Cloudflare)
   wrkl status [--port <4310>]  Inspect running wrkl server health & telemetry
 `);
@@ -326,11 +331,40 @@ async function cmdMutate() {
   if (!report.ok || report.survived > 0) process.exit(1);
 }
 
+async function cmdBlame() {
+  const dir = resolve(getFlag('--dir', process.cwd()));
+  const filePath = args[1] && !args[1].startsWith('--') ? args[1] : getFlag('--file', null);
+  if (!filePath) {
+    console.error('Usage: wrkl blame <repo-relative-file>');
+    process.exit(1);
+  }
+  const res = wrklBlame(dir, filePath);
+  console.log(JSON.stringify(res, null, 2));
+}
+
+async function cmdStats() {
+  const dir = resolve(getFlag('--dir', process.cwd()));
+  const limit = Number(getFlag('--limit', '200')) || 200;
+  console.log(JSON.stringify(wrklStats(dir, { limit }), null, 2));
+}
+
+async function cmdSyncRules() {
+  const dir = resolve(getFlag('--dir', process.cwd()));
+  const cfg = loadConfig(dir);
+  const decisions = existsSync(join(cfg.registryDir, 'decisions.json')) ? loadDecisions(cfg.registryDir) : [];
+  const pitfalls = existsSync(join(cfg.registryDir, 'pitfalls.json')) ? loadPitfalls(cfg.registryDir) : [];
+  const out = syncRepoRuleFiles({ repoDir: dir, decisions, pitfalls });
+  console.log(JSON.stringify(out, null, 2));
+}
+
 if (cmd === 'init') await cmdInit();
 else if (cmd === 'demo') await cmdDemo();
 else if (cmd === 'up') await cmdUp();
 else if (cmd === 'mcp') await cmdMcp();
 else if (cmd === 'mutate') await cmdMutate();
+else if (cmd === 'blame') await cmdBlame();
+else if (cmd === 'stats') await cmdStats();
+else if (cmd === 'sync-rules') await cmdSyncRules();
 else if (cmd === 'share') await cmdShare();
 else if (cmd === 'status') await cmdStatus();
 else printHelp();
