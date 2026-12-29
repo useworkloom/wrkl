@@ -1,0 +1,182 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { executeTool } from '../src/exec/tools.mjs';
+import { runWrklExec } from '../src/exec/agent.mjs';
+
+test('wrkl exec tools: list, write, read, edit with hint, grep, bash, and arena guard', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wrkl-exec-tools-'));
+  try {
+    const w = await executeTool(dir, 'write_file', { path: 'src/math.js', content: 'export function add(a, b) {\n  return a - b;\n}\n' });
+    assert.equal(w.ok, true);
+    assert.equal(w.mutated, true);
+
+    const r = await executeTool(dir, 'read_file', { path: 'src/math.js', start_line: 1, end_line: 10 });
+    assert.equal(r.ok, true);
+    assert.match(r.output, /2:   return a - b;/);
+
+    // Mismatching edit gives closest line hint
+    const badEdit = await executeTool(dir, 'edit_file', { path: 'src/math.js', old_string: 'return a * b;', new_string: 'return a + b;' });
+    assert.equal(badEdit.ok, false);
+
+    // Exact edit succeeds
+    const goodEdit = await executeTool(dir, 'edit_file', { path: 'src/math.js', old_string: '  return a - b;', new_string: '  return a + b;' });
+    assert.equal(goodEdit.ok, true);
+    assert.equal(goodEdit.mutated, true);
+
+    const g = await executeTool(dir, 'grep_search', { pattern: 'a \\+ b' });
+    assert.equal(g.ok, true);
+    assert.match(g.output, /math\.js/);
+
+    const l = await executeTool(dir, 'list_files', {});
+    assert.equal(l.ok, true);
+    assert.match(l.output, /src\/math\.js/);
+
+    // Arena guard blocks forbidden chess engines / benchmark lookups
+    const blocked = await executeTool(dir, 'bash', { command: 'stockfish --version' }, { arenaGuard: true });
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.output, /arena fair-play guard/i);
+
+    // Normal bash command works
+    const okBash = await executeTool(dir, 'bash', { command: 'node -e "console.log(2+2)"' });
+    assert.equal(okBash.ok, true);
+    assert.match(okBash.output, /4/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('wrkl exec agent: enforces pre-finish verification gate, preserves reasoning_content, and writes valid ATIF-v1.6', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wrkl-exec-agent-'));
+  const trajPath = join(dir, 'logs', 'trajectory.json');
+  writeFileSync(join(dir, 'app.py'), 'def add(a, b):\n    return a - b\n', 'utf8');
+
+  const receivedRequests = [];
+  let turn = 0;
+
+  const srv = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      receivedRequests.push(parsed);
+      turn += 1;
+
+      let reply;
+      if (turn === 1) {
+        // Turn 1: edit file
+        reply = {
+          model: 'deepseek-v4.1-flash-1017',
+          choices: [{
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: 'Fixing add() bug.',
+              reasoning_content: 'Need to replace a - b with a + b.',
+              tool_calls: [{
+                id: 'call_edit_1',
+                type: 'function',
+                function: {
+                  name: 'edit_file',
+                  arguments: JSON.stringify({ path: 'app.py', old_string: 'return a - b', new_string: 'return a + b' }),
+                },
+              }],
+            },
+          }],
+          usage: { prompt_tokens: 1000, completion_tokens: 80, prompt_tokens_details: { cached_tokens: 0 } },
+        };
+      } else if (turn === 2) {
+        // Turn 2: try to stop WITHOUT verifying -> wrkl pre-finish gate must intercept!
+        reply = {
+          model: 'deepseek-v4.1-flash-1017',
+          choices: [{
+            finish_reason: 'stop',
+            message: { role: 'assistant', content: 'Done fixing app.py.' },
+          }],
+          usage: { prompt_tokens: 1200, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 950 } },
+        };
+      } else if (turn === 3) {
+        // Turn 3: run verification command after wrkl-verify nudge
+        reply = {
+          model: 'deepseek-v4.1-flash-1017',
+          choices: [{
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: 'Running verification.',
+              tool_calls: [{
+                id: 'call_verify_1',
+                type: 'function',
+                function: {
+                  name: 'bash',
+                  arguments: JSON.stringify({ command: 'python3 -c "import app; assert app.add(2,3)==5; print(\'check ok\')"' }),
+                },
+              }],
+            },
+          }],
+          usage: { prompt_tokens: 1400, completion_tokens: 60, prompt_tokens_details: { cached_tokens: 1150 } },
+        };
+      } else {
+        // Turn 4: final verified completion
+        reply = {
+          model: 'deepseek-v4.1-flash-1017',
+          choices: [{
+            finish_reason: 'stop',
+            message: { role: 'assistant', content: 'Verified: add(2,3) == 5.' },
+          }],
+          usage: { prompt_tokens: 1500, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 1350 } },
+        };
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(reply));
+    });
+  });
+
+  await new Promise((resolveListen) => srv.listen(0, '127.0.0.1', resolveListen));
+  const port = srv.address().port;
+
+  try {
+    const summary = await runWrklExec({
+      workspaceDir: dir,
+      instruction: 'Fix add() in app.py so it adds instead of subtracts.',
+      model: 'deepseek-v4.1-flash-1017',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      apiKey: 'test-key',
+      effort: 'high',
+      trajectoryPath: trajPath,
+    });
+
+    assert.equal(summary.ok, true);
+    assert.equal(summary.stopReason, 'completed');
+    assert.equal(summary.turns, 4);
+
+    // Verify reasoning_content was preserved in turn 2 request
+    const turn2Assistant = receivedRequests[1].messages.find((m) => m.role === 'assistant');
+    assert.equal(turn2Assistant.reasoning_content, 'Need to replace a - b with a + b.');
+
+    // Verify wrkl-verify nudge was injected before turn 3
+    const turn3Nudge = receivedRequests[2].messages.find((m) => m.role === 'user' && String(m.content).includes('[wrkl-verify]'));
+    assert.ok(turn3Nudge, 'Expected [wrkl-verify] pre-finish gate nudge');
+
+    // Verify file was actually fixed
+    assert.match(readFileSync(join(dir, 'app.py'), 'utf8'), /return a \+ b/);
+
+    // Verify ATIF-v1.6 trajectory structure and exact token/cache accounting
+    const traj = JSON.parse(readFileSync(trajPath, 'utf8'));
+    assert.equal(traj.schema_version, 'ATIF-v1.6');
+    assert.equal(traj.agent.name, 'wrkl');
+    assert.equal(traj.agent.model_name, 'deepseek-v4.1-flash-1017');
+    assert.equal(traj.final_metrics.total_prompt_tokens, 5100);
+    assert.equal(traj.final_metrics.total_cached_tokens, 3450);
+    assert.equal(traj.final_metrics.total_completion_tokens, 190);
+    assert.ok(traj.final_metrics.extra.cache_hit_rate > 0.65);
+    assert.equal(traj.steps.filter((s) => s.source === 'agent').length, 4);
+  } finally {
+    srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

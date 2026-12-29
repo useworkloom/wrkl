@@ -17,6 +17,7 @@ import { startStdioMcpServer } from '../src/mcp/server.mjs';
 import { runDiffMutationGate } from '../src/mcp/mutate.mjs';
 import { wrklBlame, wrklStats, syncRepoRuleFiles } from '../src/kernel/index.mjs';
 import { loadDecisions, loadPitfalls } from '../src/registry/compile.mjs';
+import { runWrklExec } from '../src/exec/agent.mjs';
 
 const args = process.argv.slice(2);
 const cmd = args[0] || '--help';
@@ -33,8 +34,10 @@ Usage:
   wrkl blame <file>            Show line-level AI vs human attribution, model, mutation score & cost
   wrkl stats [--limit <200>]   Show repo-wide AI vs human commits, spend & mutation kill rate by model
   wrkl sync-rules              Sync .wrkl/registry decisions & pitfalls into AGENTS.md and CLAUDE.md
+  wrkl exec --model <id>       Run standalone single-model coding agent with ATIF-v1.6 trajectory output
   wrkl share [--port <4310>]   Expose local Studio privately to tablets/phones (Tailscale or Cloudflare)
   wrkl status [--port <4310>]  Inspect running wrkl server health & telemetry
+  wrkl --version               Print wrkl CLI version
 `);
 }
 
@@ -357,6 +360,64 @@ async function cmdSyncRules() {
   console.log(JSON.stringify(out, null, 2));
 }
 
+async function cmdExec() {
+  const workspaceDir = resolve(getFlag('--workspace', getFlag('--dir', process.cwd())));
+  const model = getFlag('--model', process.env.WRKL_MODEL || process.env.OPENAI_MODEL || '');
+  const baseUrl = getFlag('--base-url', process.env.WRKL_BASE_URL || process.env.OPENAI_BASE_URL || process.env.OPENAI_API_BASE || 'https://api.openai.com/v1');
+  const apiKeyEnv = getFlag('--api-key-env', 'OPENAI_API_KEY');
+  const apiKey = getFlag('--api-key', process.env[apiKeyEnv] || process.env.WRKL_API_KEY || process.env.OPENAI_API_KEY || '');
+  const effort = getFlag('--effort', process.env.WRKL_EFFORT || null);
+  const maxSteps = Number(getFlag('--max-steps', '80')) || 80;
+  const maxTokens = Number(getFlag('--max-tokens', '8192')) || 8192;
+  const timeoutSec = Number(getFlag('--timeout-sec', '1500')) || 1500;
+  const maxCostUsd = Number(getFlag('--max-cost-usd', '20')) || 20;
+  const trajectoryPath = getFlag('--trajectory', null);
+  const eventsPath = getFlag('--events', null);
+  const arenaGuard = args.includes('--arena-guard') || process.env.FH_RULES === 'arena' || process.env.WRKL_ARENA_GUARD === '1';
+
+  let instruction = getFlag('--prompt', null);
+  const promptFile = getFlag('--prompt-file', null);
+  if (!instruction && promptFile) {
+    instruction = readFileSync(resolve(promptFile), 'utf8');
+  }
+  if (!instruction && !process.stdin.isTTY) {
+    instruction = readFileSync(0, 'utf8');
+  }
+  if (!instruction || !instruction.trim()) {
+    console.error('Usage: wrkl exec --model <id> [--base-url <url>] [--workspace <dir>] [--prompt <text> | --prompt-file <file> | < stdin]');
+    process.exit(1);
+  }
+  if (!model) {
+    console.error('Error: --model (or WRKL_MODEL / OPENAI_MODEL) is required');
+    process.exit(1);
+  }
+
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const result = await runWrklExec({
+    workspaceDir,
+    instruction,
+    model,
+    baseUrl,
+    apiKey,
+    effort,
+    maxSteps,
+    maxTokens,
+    timeoutSec,
+    maxCostUsd,
+    trajectoryPath: trajectoryPath ? resolve(trajectoryPath) : null,
+    eventsPath: eventsPath ? resolve(eventsPath) : null,
+    arenaGuard,
+    agentVersion: pkg.version || '2.0.0',
+  });
+  console.log(JSON.stringify(result, null, 2));
+  if (!result.ok && result.stopReason !== 'max_steps') process.exit(1);
+}
+
+function cmdVersion() {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  console.log(`wrkl ${pkg.version}`);
+}
+
 if (cmd === 'init') await cmdInit();
 else if (cmd === 'demo') await cmdDemo();
 else if (cmd === 'up') await cmdUp();
@@ -365,6 +426,8 @@ else if (cmd === 'mutate') await cmdMutate();
 else if (cmd === 'blame') await cmdBlame();
 else if (cmd === 'stats') await cmdStats();
 else if (cmd === 'sync-rules') await cmdSyncRules();
+else if (cmd === 'exec') await cmdExec();
 else if (cmd === 'share') await cmdShare();
 else if (cmd === 'status') await cmdStatus();
+else if (cmd === '--version' || cmd === '-v' || cmd === 'version') cmdVersion();
 else printHelp();
