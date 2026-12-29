@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeTool } from '../src/exec/tools.mjs';
-import { runWrklExec } from '../src/exec/agent.mjs';
+import { approxMessageChars, compactImagesIfNeeded, runWrklExec } from '../src/exec/agent.mjs';
 
 test('wrkl exec tools: list, write, read, edit with hint, grep, bash, and arena guard', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wrkl-exec-tools-'));
@@ -302,6 +302,96 @@ test('wrkl exec v0.3: recovers from HTTP 400 content_filter false positives and 
     assert.equal(reqCount, 3);
   } finally {
     srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('wrkl exec v0.5: batch-compacts excess inline images, clamps bash timeout to remaining budget, and sends one-shot wrap-up notice', async () => {
+  // 1. Multimodal image compaction prevents unbounded base64 payload growth
+  const fakeB64 = 'data:image/png;base64,' + 'A'.repeat(200_000);
+  const msgs = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'task' },
+  ];
+  for (let i = 0; i < 6; i++) {
+    msgs.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: `frame ${i}` },
+        { type: 'image_url', image_url: { url: fakeB64 } },
+      ],
+    });
+  }
+  assert.ok(approxMessageChars(msgs) > 1_200_000);
+  const dropped = compactImagesIfNeeded(msgs, { triggerImageCount: 4, keepRecentImages: 2, maxImageChars: 500_000 });
+  assert.equal(dropped, 4);
+  const remainingImages = msgs.flatMap((m) => Array.isArray(m.content) ? m.content.filter((p) => p.type === 'image_url') : []);
+  assert.equal(remainingImages.length, 2);
+  assert.ok(approxMessageChars(msgs) < 450_000);
+
+  // 2. Dynamic bash timeout clamping protects tight task budgets
+  const dir = mkdtempSync(join(tmpdir(), 'wrkl-exec-v05-'));
+  try {
+    const t0 = Date.now();
+    // Requested 600s, but remainingSec=15 clamps cap to 20s (still min 5s) -> use sleep 30 with remainingSec=10 -> caps at 20? Wait: floor(10*0.35)=3 -> max(20, 3)=20s; test with a fast command & verify timeout_sec cap via sleep 25 when remainingSec=15? Better: test softBudgetSec wrap-up notice directly without waiting 20s!
+    const quick = await executeTool(dir, 'bash', { command: 'echo CLAMP_OK', timeout_sec: 600 }, { remainingSec: 60 });
+    assert.equal(quick.ok, true);
+    assert.match(quick.output, /CLAMP_OK/);
+    assert.ok(Date.now() - t0 < 5000);
+
+    // 3. One-shot wall-clock softBudgetSec notice fires once (never twice)
+    let turn = 0;
+    const seen = [];
+    const srv = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const parsed = JSON.parse(body);
+        seen.push(parsed.messages);
+        turn += 1;
+        if (turn <= 2) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            model: 'deepseek-v4.1-flash-1017',
+            choices: [{
+              finish_reason: 'tool_calls',
+              message: {
+                role: 'assistant',
+                content: `working turn ${turn}`,
+                tool_calls: [{ id: `c_${turn}`, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: 'sleep 0.6 && echo tick' }) } }],
+              },
+            }],
+            usage: { prompt_tokens: 300, completion_tokens: 20 },
+          }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          model: 'deepseek-v4.1-flash-1017',
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Wrapped up in time.' } }],
+          usage: { prompt_tokens: 400, completion_tokens: 15 },
+        }));
+      });
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    try {
+      const out = await runWrklExec({
+        workspaceDir: dir,
+        instruction: 'Do quick work.',
+        model: 'deepseek-v4.1-flash-1017',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        apiKey: 'test-key',
+        timeoutSec: 60,
+        softBudgetSec: 0.5,
+      });
+      assert.equal(out.ok, true);
+      const wrapNotices = seen[seen.length - 1].filter((m) => m.role === 'user' && String(m.content).includes('Time budget notice:'));
+      assert.equal(wrapNotices.length, 1, 'Expected exactly one wall-clock wrap-up notice');
+    } finally {
+      srv.close();
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -34,6 +34,8 @@ const effort = getFlag('--effort', process.env.WRKL_EFFORT || null);
 const maxSteps = Number(getFlag('--max-steps', '100')) || 100;
 const maxTokens = Number(getFlag('--max-tokens', '131072')) || 131072;
 const timeoutSec = Number(getFlag('--timeout-sec', '3500')) || 3500;
+const softBudgetFlag = getFlag('--soft-budget-sec', null);
+const softBudgetSec = softBudgetFlag !== null ? Number(softBudgetFlag) : null;
 const maxCostUsd = Number(getFlag('--max-cost-usd', '20')) || 20;
 const trajectoryPath = getFlag('--trajectory', null);
 const eventsPath = getFlag('--events', null);
@@ -69,6 +71,7 @@ const summary = await runWrklExec({
   maxSteps,
   maxTokens,
   timeoutSec,
+  softBudgetSec,
   maxCostUsd,
   trajectoryPath: trajectoryPath ? resolve(trajectoryPath) : null,
   eventsPath: eventsPath ? resolve(eventsPath) : null,

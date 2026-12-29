@@ -19,11 +19,13 @@ import { AtifTrajectoryWriter } from './atif.mjs';
 export const WRKL_EXEC_SYSTEM_PROMPT = `You are wrkl, a disciplined senior software and systems engineer working directly inside a Linux workspace.
 
 Operating protocol:
-1. Batch work efficiently: every round resends the full conversation prefix, so combine related inspection, compilation, or test commands in one bash call (join dependent commands with &&, use make -j$(nproc) for C/C++ builds, and redirect background services to a log file like "nohup cmd > /tmp/svc.log 2>&1 < /dev/null &"). Read focused line ranges instead of dumping huge files.
-2. Inspect visual inputs directly: whenever a task involves an image, diagram, chessboard, screenshot, or extracted video frame, call view_image on the image file (extract frames with ffmpeg first if given a video).
+1. Batch work and deliver early: every round resends the full conversation prefix, so combine related inspection, build, or test commands in one bash call (join dependent commands with &&, use make -j$(nproc) for C/C++ builds, and redirect background services to a log file like "nohup cmd > /tmp/svc.log 2>&1 < /dev/null &"). Read focused line ranges instead of dumping huge files. Write and verify a clean, complete working deliverable early before spending time on optional optimizations or extra benchmarks. Avoid slow or hanging optional checks (e.g., if ever using AddressSanitizer in containers, pass ASAN_OPTIONS=detect_leaks=0 and a short timeout).
+2. Inspect visual inputs efficiently: whenever a task involves images, diagrams, boards, screenshots, or video frames, combine multiple crops or frames into a single labeled contact-sheet/grid PNG with PIL or ffmpeg before calling view_image so you inspect everything clearly in 1–2 calls instead of accumulating dozens of raw images. Cross-verify visual readings carefully (including programmatic checks where helpful).
 3. Fair-play root-cause engineering: solve tasks with your own code and standard local tools. Never hardcode test outputs, never weaken tests, never use external chess engines, and never search online for benchmark tasks or answers.
 4. Independent verification before finishing (mandatory):
-   - Before ending with no tool calls, re-read the original task prompt word-for-word and verify EVERY literal requirement against what is actually on disk (exact file paths, exact syntax/prefixes/flags like leading colons or quotes, exact numeric/length bounds, formatting, permissions, exit codes), not against what you remember writing.
+   - Before ending with no tool calls, re-read the original task prompt word-for-word and verify EVERY literal requirement against what is actually on disk (exact file paths, exact syntax/prefixes/flags/exit statements, exact numeric/length bounds, formatting, permissions, exit codes), not against what you remember writing.
+   - Prefer verifying domain/numeric constraints with installed standard libraries or tools in the environment (not only a hand-rolled approximation), and keep values comfortably inside required tolerances rather than sitting on the boundary.
+   - Check completeness and multiplicity: if a task asks for all valid answers/solutions or multiple outputs, explicitly verify you have not missed any additional valid solution.
    - Run what can be run the exact way it will be used, including boundary and edge cases (< vs <=, empty inputs, idempotency, accuracy thresholds).
 5. Avoid thrashing: if a command fails, diagnose the exact root cause before acting again rather than repeating identical commands.`;
 
@@ -53,10 +55,17 @@ export function estimateUsageCost(model, usage) {
   return ((uncachedPrompt * rate.in) + (cachedTokens * rate.cached) + (completionTokens * rate.out)) / 1_000_000;
 }
 
-function approxMessageChars(messages) {
+export function approxMessageChars(messages) {
   let n = 0;
   for (const m of messages) {
-    if (typeof m.content === 'string') n += m.content.length;
+    if (typeof m.content === 'string') {
+      n += m.content.length;
+    } else if (Array.isArray(m.content)) {
+      for (const part of m.content) {
+        if (typeof part?.text === 'string') n += part.text.length;
+        if (typeof part?.image_url?.url === 'string') n += part.image_url.url.length;
+      }
+    }
     if (typeof m.reasoning_content === 'string') n += m.reasoning_content.length;
     if (Array.isArray(m.tool_calls)) n += JSON.stringify(m.tool_calls).length;
   }
@@ -64,16 +73,56 @@ function approxMessageChars(messages) {
 }
 
 /**
+ * Batch-compact old inline base64 images so vision-heavy tasks never blow up HTTP
+ * request bodies (preventing UND_ERR_SOCKET / 20MB+ payload failures) while keeping
+ * prompt-cache stability by only compacting in batches when thresholds are exceeded.
+ */
+export function compactImagesIfNeeded(messages, {
+  triggerImageCount = 4,
+  keepRecentImages = 2,
+  maxImageChars = 3_000_000,
+  force = false,
+} = {}) {
+  const imageLocs = [];
+  let totalImageChars = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const c = messages[i]?.content;
+    if (!Array.isArray(c)) continue;
+    for (let j = 0; j < c.length; j++) {
+      const part = c[j];
+      if (part?.type === 'image_url' && typeof part?.image_url?.url === 'string') {
+        imageLocs.push({ i, j, len: part.image_url.url.length });
+        totalImageChars += part.image_url.url.length;
+      }
+    }
+  }
+  if (!force && imageLocs.length < triggerImageCount && totalImageChars <= maxImageChars) {
+    return 0;
+  }
+  const keepCount = Math.max(0, keepRecentImages);
+  const dropCount = Math.max(0, imageLocs.length - keepCount);
+  if (dropCount === 0) return 0;
+  for (let k = 0; k < dropCount; k++) {
+    const { i, j } = imageLocs[k];
+    messages[i].content[j] = {
+      type: 'text',
+      text: '[earlier viewed image omitted to keep request payload bounded]',
+    };
+  }
+  return dropCount;
+}
+
+/**
  * Cache-friendly context compaction:
  * Only runs when history grows past high-watermark. Replaces old tool result bodies
- * (leaving the system prompt, initial task prompt, and the most recent 10 messages intact)
- * so the model never blows the context window while keeping tool history coherent.
+ * (leaving the system prompt, initial task prompt, and the most recent 12 messages intact)
+ * and batch-compacts excess inline images so the model never blows context or HTTP limits.
  */
 export function compactHistoryIfNeeded(messages, maxChars = 280_000) {
-  if (approxMessageChars(messages) <= maxChars) return false;
+  let changed = compactImagesIfNeeded(messages) > 0;
+  if (approxMessageChars(messages) <= maxChars) return changed;
   const keepTail = 12;
   const cutoff = Math.max(2, messages.length - keepTail);
-  let changed = false;
   for (let i = 2; i < cutoff; i++) {
     const m = messages[i];
     if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > 600) {
@@ -201,7 +250,12 @@ async function callChatCompletion({
     } catch (err) {
       clearTimeout(timer);
       lastErr = err;
-      if (attempt < 6 && /abort|fetch failed|ECONNRESET|ETIMEDOUT|socket|HTTP (429|5\d\d)/i.test(String(err?.message || err))) {
+      const errText = `${err?.message || err} ${err?.cause?.code || ''} ${err?.cause?.message || ''}`;
+      if (attempt < 6 && /abort|fetch failed|ECONNRESET|ETIMEDOUT|EPIPE|socket|UND_ERR|other side closed|HTTP (429|5\d\d)/i.test(errText)) {
+        // If a large multimodal payload broke the socket, aggressively drop old images before retry
+        if (/UND_ERR_SOCKET|EPIPE|other side closed|ECONNRESET/i.test(errText)) {
+          compactImagesIfNeeded(messages, { keepRecentImages: 1, force: true });
+        }
         await new Promise((r) => setTimeout(r, Math.min(20000, 1000 * (2 ** (attempt - 1)))));
         continue;
       }
@@ -221,6 +275,7 @@ export async function runWrklExec({
   maxSteps = 100,
   maxTokens = 131072,
   timeoutSec = 3500,
+  softBudgetSec = null,
   maxCostUsd = 20,
   cacheKeepAliveSec = 240,
   trajectoryPath = null,
@@ -238,7 +293,13 @@ export async function runWrklExec({
 
   const absWorkspace = resolve(workspaceDir);
   const startedAt = Date.now();
-  const deadlineMs = startedAt + (Math.max(30, Number(timeoutSec) || 1500) * 1000);
+  const effectiveTimeoutSec = Math.max(30, Number(timeoutSec) || 1500);
+  const deadlineMs = startedAt + (effectiveTimeoutSec * 1000);
+  const effectiveSoftBudgetSec = softBudgetSec !== null && softBudgetSec !== undefined
+    ? Number(softBudgetSec)
+    : (effectiveTimeoutSec <= 1800
+        ? Math.floor(effectiveTimeoutSec * 0.72)
+        : Math.min(Math.floor(effectiveTimeoutSec * 0.75), effectiveTimeoutSec - 240));
 
   const emitEvent = (evt) => {
     if (!eventsPath) return;
@@ -269,22 +330,35 @@ export async function runWrklExec({
   // Deterministic discipline trackers (zero extra model calls)
   let hasMutatedSinceLastVerify = false;
   let verifyNudgeSent = false;
+  let budgetNoticeSent = false;
   let emptyRetries = 0;
   const recentFailures = new Map(); // callHash -> count
   let finalMessage = '';
   let stopReason = 'max_steps';
   let turns = 0;
 
-  emitEvent({ type: 'start', model, workspaceDir: absWorkspace, maxSteps, timeoutSec });
+  emitEvent({ type: 'start', model, workspaceDir: absWorkspace, maxSteps, timeoutSec: effectiveTimeoutSec, softBudgetSec: effectiveSoftBudgetSec });
 
   for (let step = 1; step <= maxSteps; step++) {
-    if (Date.now() >= deadlineMs) {
+    const now = Date.now();
+    if (now >= deadlineMs) {
       stopReason = 'timeout';
       break;
     }
     if (atif.totals.costUsd >= maxCostUsd) {
       stopReason = 'budget_cap';
       break;
+    }
+
+    // One-shot wall-clock budget notice (cache-preserving append, fires at most once)
+    const elapsedSec = (now - startedAt) / 1000;
+    const remainingSecNow = Math.max(0, Math.round((deadlineMs - now) / 1000));
+    if (!budgetNoticeSent && effectiveSoftBudgetSec > 0 && elapsedSec >= effectiveSoftBudgetSec && remainingSecNow > 15 && step > 1) {
+      budgetNoticeSent = true;
+      const notice = `Time budget notice: ~${remainingSecNow}s remaining before hard timeout. Immediately write and verify your final required deliverable(s) on disk (exact paths, required syntax/exit statements, formatting, and correctness checks) before doing any further optimization or extra benchmarking.`;
+      messages.push({ role: 'user', content: notice });
+      atif.addUserStep(notice, { wrkl_gate: 'time_budget_wrapup', remaining_sec: remainingSecNow });
+      emitEvent({ type: 'wrkl_gate', gate: 'time_budget_wrapup', step, remainingSec: remainingSecNow });
     }
 
     compactHistoryIfNeeded(messages);
@@ -386,7 +460,8 @@ export async function runWrklExec({
       const callId = tc.id || `call_${step}_${observations.length + 1}`;
       emitEvent({ type: 'tool_start', step, tool: fnName, callId });
 
-      const res = await executeTool(absWorkspace, fnName, fnArgs, { arenaGuard, shellEnv });
+      const remainingSec = Math.max(10, Math.floor((deadlineMs - Date.now()) / 1000));
+      const res = await executeTool(absWorkspace, fnName, fnArgs, { arenaGuard, shellEnv, remainingSec });
       let content = String(res.output ?? '');
 
       if (res.mutated) {

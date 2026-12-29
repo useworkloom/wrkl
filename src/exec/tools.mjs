@@ -56,7 +56,7 @@ export const TOOL_DEFINITIONS = [
         properties: {
           command: { type: 'string', description: 'Shell command to execute via bash -c' },
           cwd: { type: 'string', description: 'Optional working directory (relative to workspace or absolute)' },
-          timeout_sec: { type: 'integer', description: 'Timeout in seconds (default 180, max 1800)' },
+          timeout_sec: { type: 'integer', description: 'Timeout in seconds (default 120, dynamically capped against remaining task budget)' },
         },
         required: ['command'],
       },
@@ -250,7 +250,14 @@ async function runBash(workspaceDir, args, opts = {}) {
   if (!existsSync(cwd)) {
     return { ok: false, output: `Error: working directory does not exist: ${cwd}`, mutated: false };
   }
-  const timeoutSec = Math.max(5, Math.min(1800, Number(args.timeout_sec) || 180));
+  const requestedTimeoutSec = Math.max(5, Math.min(1800, Number(args.timeout_sec) || 120));
+  let timeoutSec = requestedTimeoutSec;
+  if (typeof opts.remainingSec === 'number' && Number.isFinite(opts.remainingSec) && opts.remainingSec > 0) {
+    const budgetCap = opts.remainingSec > 1800
+      ? Math.min(600, Math.max(30, Math.floor(opts.remainingSec * 0.45)))
+      : Math.min(240, Math.max(20, Math.floor(opts.remainingSec * 0.35)));
+    timeoutSec = Math.max(5, Math.min(requestedTimeoutSec, budgetCap));
+  }
   const res = await execProcess('bash', ['-lc', command], {
     cwd,
     timeoutMs: timeoutSec * 1000,
@@ -412,8 +419,8 @@ function runViewImage(workspaceDir, args) {
   if (!existsSync(full)) return { ok: false, output: `Error: image file not found: ${args.path}`, mutated: false };
   const st = statSync(full);
   if (st.isDirectory()) return { ok: false, output: `Error: path is a directory: ${args.path}`, mutated: false };
-  if (st.size > 8 * 1024 * 1024) {
-    return { ok: false, output: `Error: image is ${st.size} bytes (>8MB); resize/compress with python PIL or ffmpeg first.`, mutated: false };
+  if (st.size > 4 * 1024 * 1024) {
+    return { ok: false, output: `Error: image is ${st.size} bytes (>4MB); downscale or combine crops into a compact PNG/JPEG with PIL or ffmpeg first.`, mutated: false };
   }
   const lower = full.toLowerCase();
   const mime = lower.endsWith('.jpg') || lower.endsWith('.jpeg')
@@ -424,9 +431,10 @@ function runViewImage(workspaceDir, args) {
         ? 'image/gif'
         : 'image/png';
   const b64 = readFileSync(full).toString('base64');
+  const sizeHint = st.size > 1_200_000 ? ' (Tip: downscale or combine multiple frames into a single contact sheet to keep turns fast.)' : '';
   return {
     ok: true,
-    output: `Loaded image ${args.path} (${st.size} bytes, ${mime}). Inspecting image directly.`,
+    output: `Loaded image ${args.path} (${st.size} bytes, ${mime}). Inspecting image directly.${sizeHint}`,
     imageUrl: `data:${mime};base64,${b64}`,
     imagePath: args.path,
     mutated: false,
