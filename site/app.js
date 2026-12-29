@@ -560,6 +560,20 @@ url = "http://127.0.0.1:4310/mcp"`,
 agy mcp add wrkl -- npx -y github:useworkloom/wrkl mcp --dir .
 # Or live HTTP:
 agy mcp add wrkl http://127.0.0.1:4310/mcp`,
+    windsurf: `// ~/.codeium/windsurf/mcp_config.json
+{
+  "mcpServers": {
+    "wrkl": { "serverUrl": "http://127.0.0.1:4310/mcp" }
+  }
+}
+// Or stdio: { "wrkl": { "command": "npx", "args": ["-y", "github:useworkloom/wrkl", "mcp", "--dir", "."] } }`,
+    zed: `// Zed settings.json
+{
+  "context_servers": {
+    "wrkl": { "url": "http://127.0.0.1:4310/mcp" }
+  }
+}
+// Or stdio: { "wrkl": { "command": { "path": "npx", "args": ["-y", "github:useworkloom/wrkl", "mcp", "--dir", "."] } } }`,
     opencode: `// opencode.json
 {
   "mcp": {

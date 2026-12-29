@@ -259,6 +259,20 @@ curl -s http://127.0.0.1:4310/api/health | jq .pushNotifier</code></pre>
         <section class="doc-sec" id="mcp-reference">
           <h2>Complete MCP Tool Reference</h2>
           <p>Connect any MCP client via HTTP (<code>http://127.0.0.1:4310/mcp</code>) or stdio (<code>wrkl mcp --dir .</code>). On <code>initialize</code>, the server returns structured instructions teaching cold agents the 5-step loop automatically.</p>
+          <p><strong>Windsurf</strong> (<code>~/.codeium/windsurf/mcp_config.json</code>):</p>
+          <pre><code>{
+  "mcpServers": {
+    "wrkl": { "serverUrl": "http://127.0.0.1:4310/mcp" }
+  }
+}</code></pre>
+          <p>Stdio alternative inside <code>mcpServers</code>: <code>{ "wrkl": { "command": "npx", "args": ["-y", "github:useworkloom/wrkl", "mcp", "--dir", "."] } }</code></p>
+          <p><strong>Zed</strong> (<code>settings.json</code>):</p>
+          <pre><code>{
+  "context_servers": {
+    "wrkl": { "url": "http://127.0.0.1:4310/mcp" }
+  }
+}</code></pre>
+          <p>Stdio alternative inside <code>context_servers</code>: <code>{ "wrkl": { "command": { "path": "npx", "args": ["-y", "github:useworkloom/wrkl", "mcp", "--dir", "."] } } }</code></p>
 
           <h3>1. Bounded Context &amp; 3-Layer Memory</h3>
           <table>

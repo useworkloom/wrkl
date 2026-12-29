@@ -56,6 +56,26 @@ claude mcp add wrkl -- npx -y github:useworkloom/wrkl mcp --dir .
 }
 ```
 
+**Windsurf** (`~/.codeium/windsurf/mcp_config.json`):
+```json
+{
+  "mcpServers": {
+    "wrkl": { "serverUrl": "http://127.0.0.1:4310/mcp" }
+  }
+}
+```
+Stdio alternative: `{ "wrkl": { "command": "npx", "args": ["-y", "github:useworkloom/wrkl", "mcp", "--dir", "."] } }` inside `mcpServers`.
+
+**Zed** (`settings.json`):
+```json
+{
+  "context_servers": {
+    "wrkl": { "url": "http://127.0.0.1:4310/mcp" }
+  }
+}
+```
+Stdio alternative: `{ "wrkl": { "command": { "path": "npx", "args": ["-y", "github:useworkloom/wrkl", "mcp", "--dir", "."] } } }` inside `context_servers`.
+
 **Codex CLI** (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.wrkl]

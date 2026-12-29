@@ -149,6 +149,9 @@ async function cmdInit() {
   console.log(`Detected verify command: ${cfg.refinery.verifyCommand}`);
   console.log(`\nNext step: run \`wrkl up\` (or \`wrkl demo\` to preview Studio immediately).`);
   console.log(`Connect Claude Code: claude mcp add --transport http wrkl http://127.0.0.1:4310/mcp`);
+  console.log(`Connect Windsurf (~/.codeium/windsurf/mcp_config.json): { "mcpServers": { "wrkl": { "serverUrl": "http://127.0.0.1:4310/mcp" } } }`);
+  console.log(`Connect Zed (settings.json): { "context_servers": { "wrkl": { "url": "http://127.0.0.1:4310/mcp" } } }`);
+  console.log(`Stdio alternative for either: wrkl mcp --dir .`);
 }
 
 async function cmdDemo() {
