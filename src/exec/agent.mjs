@@ -19,14 +19,13 @@ import { AtifTrajectoryWriter } from './atif.mjs';
 export const WRKL_EXEC_SYSTEM_PROMPT = `You are wrkl, a disciplined senior software and systems engineer working directly inside a Linux workspace.
 
 Operating protocol:
-1. Orient fast: inspect the directory layout and relevant files before changing anything. Read exact line ranges rather than dumping huge files.
-2. Plan before editing: identify every requirement, file path, exact output format, permission, and edge case in the prompt before writing code.
+1. Batch work efficiently: every round resends the conversation prefix, so combine related inspection or build steps in one bash call (use && when order matters, use make -j$(nproc) for C/C++ builds, and run slow independent commands in parallel with & and wait). Read focused line ranges instead of dumping huge files.
+2. Inspect visual inputs directly: whenever a task involves an image, diagram, board, screenshot, or extracted video frame, call view_image on the image file (extract frames with ffmpeg first if given a video).
 3. Root-cause engineering: make clean, minimal, accurate changes. Never hardcode test outputs, never delete or weaken existing tests, and never search online for solutions or hidden tests.
 4. Independent verification before finishing (mandatory):
-   - After your final edit, run real end-to-end verification commands (build, unit tests, CLI execution, boundary/edge cases, exact output format checks).
-   - Re-read the original task instructions line by line and verify EVERY literal constraint (exact file paths, exact syntax/prefixes/flags, formatting, exit codes, and edge cases like < vs <= or empty inputs).
-   - Only stop and report completion once every requirement is directly verified by tool output.
-5. Be concise and direct: avoid repeating failed commands verbatim; if something fails, diagnose the exact root cause before acting again.`;
+   - Before ending with no tool calls, re-read the original task prompt word-for-word and verify EVERY literal requirement against what is actually on disk (exact file paths, exact syntax/prefixes/flags like leading colons or quotes, exact formatting, permissions, exit codes), not against what you remember writing.
+   - Run what can be run the exact way it will be used, including boundary and edge cases (< vs <=, empty inputs, idempotency, accuracy thresholds).
+5. Manage time and avoid thrashing: watch the [wrkl] elapsed-time meter on tool results; if a command fails, diagnose the exact root cause before acting again rather than repeating identical commands.`;
 
 /** Approximate list prices per 1M tokens (used for local cost estimation when proxy doesn't return cost). */
 const MODEL_PRICING_PER_M = {
@@ -121,8 +120,9 @@ async function callChatCompletion({
 
   let lastErr = null;
   let droppedEffort = false;
+  let contentFilterRetries = 0;
 
-  for (let attempt = 1; attempt <= 5; attempt++) {
+  for (let attempt = 1; attempt <= 6; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -145,6 +145,13 @@ async function callChatCompletion({
           droppedEffort = true;
           continue;
         }
+        // Recover from Azure Foundry false-positive output content_filter on HTTP 400
+        if (res.status === 400 && /content_filter/i.test(text) && contentFilterRetries < 3) {
+          contentFilterRetries += 1;
+          body.temperature = Number((0.15 * contentFilterRetries).toFixed(2));
+          await new Promise((r) => setTimeout(r, 800 * contentFilterRetries));
+          continue;
+        }
         // Retry transient 429 / 5xx
         if (res.status === 429 || res.status >= 500) {
           lastErr = new Error(`HTTP ${res.status}: ${text.slice(0, 400)}`);
@@ -159,6 +166,12 @@ async function callChatCompletion({
       if (!choice || !choice.message) {
         throw new Error(`Malformed completion response: ${text.slice(0, 400)}`);
       }
+      if (choice.finish_reason === 'content_filter' && !choice.message.content && !choice.message.tool_calls?.length && contentFilterRetries < 3) {
+        contentFilterRetries += 1;
+        body.temperature = Number((0.15 * contentFilterRetries).toFixed(2));
+        await new Promise((r) => setTimeout(r, 800 * contentFilterRetries));
+        continue;
+      }
       return {
         message: choice.message,
         finishReason: choice.finish_reason || null,
@@ -168,7 +181,7 @@ async function callChatCompletion({
     } catch (err) {
       clearTimeout(timer);
       lastErr = err;
-      if (attempt < 5 && /abort|fetch failed|ECONNRESET|ETIMEDOUT|socket|HTTP (429|5\d\d)/i.test(String(err?.message || err))) {
+      if (attempt < 6 && /abort|fetch failed|ECONNRESET|ETIMEDOUT|socket|HTTP (429|5\d\d)/i.test(String(err?.message || err))) {
         await new Promise((r) => setTimeout(r, Math.min(20000, 1000 * (2 ** (attempt - 1)))));
         continue;
       }
@@ -185,10 +198,11 @@ export async function runWrklExec({
   baseUrl,
   apiKey,
   effort = null,
-  maxSteps = 80,
-  maxTokens = 16384,
-  timeoutSec = 1500,
+  maxSteps = 100,
+  maxTokens = 131072,
+  timeoutSec = 3500,
   maxCostUsd = 20,
+  cacheKeepAliveSec = 240,
   trajectoryPath = null,
   eventsPath = null,
   arenaGuard = process.env.FH_RULES === 'arena' || process.env.WRKL_ARENA_GUARD === '1',
@@ -339,15 +353,45 @@ export async function runWrklExec({
       break;
     }
 
-    // Execute every tool call in order and record observations
+    // Execute every tool call in order and record observations (with cache keep-alive during long bash runs)
     const observations = [];
-    for (const tc of toolCalls) {
+    const pendingImages = [];
+    for (let idx = 0; idx < toolCalls.length; idx++) {
+      const tc = toolCalls[idx];
       const fnName = tc.function?.name || '';
       const fnArgs = tc.function?.arguments ?? '{}';
       const callId = tc.id || `call_${step}_${observations.length + 1}`;
       emitEvent({ type: 'tool_start', step, tool: fnName, callId });
 
-      const res = await executeTool(absWorkspace, fnName, fnArgs, { arenaGuard, shellEnv });
+      // Keep prompt cache warm during long-running bash builds/training (>240s)
+      let keepAliveTimer = null;
+      if (fnName === 'bash' && cacheKeepAliveSec > 0 && approxMessageChars(messages) > 16000) {
+        const snapshotMsgs = messages.slice(0, -1); // prefix up to before current assistant tool_calls
+        if (snapshotMsgs.length >= 2) {
+          keepAliveTimer = setInterval(() => {
+            callChatCompletion({
+              baseUrl,
+              apiKey,
+              model,
+              messages: snapshotMsgs,
+              tools: TOOL_DEFINITIONS,
+              effort,
+              maxTokens: 1,
+              fetchImpl,
+              timeoutMs: 15_000,
+            }).catch(() => {});
+          }, cacheKeepAliveSec * 1000);
+          keepAliveTimer.unref?.();
+        }
+      }
+
+      let res;
+      try {
+        res = await executeTool(absWorkspace, fnName, fnArgs, { arenaGuard, shellEnv });
+      } finally {
+        if (keepAliveTimer) clearInterval(keepAliveTimer);
+      }
+
       let content = String(res.output ?? '');
 
       if (res.mutated) {
@@ -355,6 +399,9 @@ export async function runWrklExec({
       }
       if (res.verified) {
         hasMutatedSinceLastVerify = false;
+      }
+      if (res.imageUrl) {
+        pendingImages.push({ path: res.imagePath || 'image', url: res.imageUrl });
       }
 
       // Loop/thrash breaker on identical repeated failing commands
@@ -368,9 +415,25 @@ export async function runWrklExec({
         }
       }
 
+      // Append lightweight resource & elapsed-time meter on the final tool result of the round (0 cache invalidation!)
+      if (idx === toolCalls.length - 1) {
+        const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+        const approxCtxK = Math.round(approxMessageChars(messages) / 4000);
+        content = `${content}\n[wrkl] turn=${step}/${maxSteps} elapsed=${elapsedSec}s context~${approxCtxK}k-tok`;
+      }
+
       observations.push({ source_call_id: callId, content });
       messages.push({ role: 'tool', tool_call_id: callId, content });
       emitEvent({ type: 'tool_end', step, tool: fnName, callId, ok: res.ok });
+    }
+
+    // Attach any viewed images right after tool observations as a multimodal user message (same model)
+    if (pendingImages.length > 0) {
+      const parts = [{ type: 'text', text: `[wrkl] Attached ${pendingImages.length} image(s) from view_image for direct visual inspection: ${pendingImages.map((i) => i.path).join(', ')}` }];
+      for (const img of pendingImages) {
+        parts.push({ type: 'image_url', image_url: { url: img.url } });
+      }
+      messages.push({ role: 'user', content: parts });
     }
 
     atif.addAgentStep({

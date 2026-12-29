@@ -367,9 +367,9 @@ async function cmdExec() {
   const apiKeyEnv = getFlag('--api-key-env', 'OPENAI_API_KEY');
   const apiKey = getFlag('--api-key', process.env[apiKeyEnv] || process.env.WRKL_API_KEY || process.env.OPENAI_API_KEY || '');
   const effort = getFlag('--effort', process.env.WRKL_EFFORT || null);
-  const maxSteps = Number(getFlag('--max-steps', '80')) || 80;
-  const maxTokens = Number(getFlag('--max-tokens', '16384')) || 16384;
-  const timeoutSec = Number(getFlag('--timeout-sec', '1500')) || 1500;
+  const maxSteps = Number(getFlag('--max-steps', '100')) || 100;
+  const maxTokens = Number(getFlag('--max-tokens', '131072')) || 131072;
+  const timeoutSec = Number(getFlag('--timeout-sec', '3500')) || 3500;
   const maxCostUsd = Number(getFlag('--max-cost-usd', '20')) || 20;
   const trajectoryPath = getFlag('--trajectory', null);
   const eventsPath = getFlag('--events', null);

@@ -56,7 +56,7 @@ export const TOOL_DEFINITIONS = [
         properties: {
           command: { type: 'string', description: 'Shell command to execute via bash -c' },
           cwd: { type: 'string', description: 'Optional working directory (relative to workspace or absolute)' },
-          timeout_sec: { type: 'integer', description: 'Timeout in seconds (default 120, max 600)' },
+          timeout_sec: { type: 'integer', description: 'Timeout in seconds (default 180, max 1800)' },
         },
         required: ['command'],
       },
@@ -142,6 +142,20 @@ export const TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'view_image',
+      description: 'Inspect a local image file (PNG, JPEG, WebP, GIF) directly with vision. Use whenever a task involves reading images, screenshots, diagrams, boards, or video frames.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Path to the image file (relative to workspace or absolute)' },
+        },
+        required: ['path'],
+      },
+    },
+  },
 ];
 
 function execProcess(cmd, args, { cwd, timeoutMs = 120000, env }) {
@@ -219,7 +233,7 @@ async function runBash(workspaceDir, args, opts = {}) {
   if (!existsSync(cwd)) {
     return { ok: false, output: `Error: working directory does not exist: ${cwd}`, mutated: false };
   }
-  const timeoutSec = Math.max(5, Math.min(600, Number(args.timeout_sec) || 120));
+  const timeoutSec = Math.max(5, Math.min(1800, Number(args.timeout_sec) || 180));
   const res = await execProcess('bash', ['-lc', command], {
     cwd,
     timeoutMs: timeoutSec * 1000,
@@ -376,6 +390,32 @@ function runListFiles(workspaceDir, args) {
   return { ok: true, output: out.join('\n') || '(empty directory)', mutated: false };
 }
 
+function runViewImage(workspaceDir, args) {
+  const full = resolvePath(workspaceDir, args.path);
+  if (!existsSync(full)) return { ok: false, output: `Error: image file not found: ${args.path}`, mutated: false };
+  const st = statSync(full);
+  if (st.isDirectory()) return { ok: false, output: `Error: path is a directory: ${args.path}`, mutated: false };
+  if (st.size > 8 * 1024 * 1024) {
+    return { ok: false, output: `Error: image is ${st.size} bytes (>8MB); resize/compress with python PIL or ffmpeg first.`, mutated: false };
+  }
+  const lower = full.toLowerCase();
+  const mime = lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+    ? 'image/jpeg'
+    : lower.endsWith('.webp')
+      ? 'image/webp'
+      : lower.endsWith('.gif')
+        ? 'image/gif'
+        : 'image/png';
+  const b64 = readFileSync(full).toString('base64');
+  return {
+    ok: true,
+    output: `Loaded image ${args.path} (${st.size} bytes, ${mime}). Inspecting image directly.`,
+    imageUrl: `data:${mime};base64,${b64}`,
+    imagePath: args.path,
+    mutated: false,
+  };
+}
+
 export async function executeTool(workspaceDir, name, rawArgs, opts = {}) {
   let args = rawArgs;
   if (typeof rawArgs === 'string') {
@@ -394,6 +434,7 @@ export async function executeTool(workspaceDir, name, rawArgs, opts = {}) {
     case 'write_file': return runWriteFile(workspaceDir, args);
     case 'grep_search': return await runGrepSearch(workspaceDir, args);
     case 'list_files': return runListFiles(workspaceDir, args);
+    case 'view_image': return runViewImage(workspaceDir, args);
     default: return { ok: false, output: `Error: unknown tool "${name}"`, mutated: false };
   }
 }

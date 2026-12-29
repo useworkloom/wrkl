@@ -228,3 +228,72 @@ test('wrkl exec agent: recovers cleanly from finish_reason=length / empty assist
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('wrkl exec v0.3: recovers from HTTP 400 content_filter false positives and attaches view_image data URLs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wrkl-exec-v03-'));
+  const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+  writeFileSync(join(dir, 'board.png'), tinyPng);
+
+  let reqCount = 0;
+  let sawImageBlock = false;
+  const srv = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      reqCount += 1;
+      for (const m of parsed.messages) {
+        if (Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url' && p.image_url?.url?.startsWith('data:image/png;base64,'))) {
+          sawImageBlock = true;
+        }
+      }
+      if (reqCount === 1) {
+        // Simulate Azure false-positive content_filter HTTP 400
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ finish_reason: 'content_filter', content_filter_results: { error: { code: 'content_filter' } } }] }));
+        return;
+      }
+      if (reqCount === 2) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          model: 'deepseek-v4.1-flash-1017',
+          choices: [{
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: 'Inspecting board.png.',
+              tool_calls: [{ id: 'call_img_1', type: 'function', function: { name: 'view_image', arguments: JSON.stringify({ path: 'board.png' }) } }],
+            },
+          }],
+          usage: { prompt_tokens: 400, completion_tokens: 30 },
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        model: 'deepseek-v4.1-flash-1017',
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Saw the 1x1 PNG cleanly.' } }],
+        usage: { prompt_tokens: 600, completion_tokens: 20 },
+      }));
+    });
+  });
+
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  try {
+    const out = await runWrklExec({
+      workspaceDir: dir,
+      instruction: 'Inspect board.png',
+      model: 'deepseek-v4.1-flash-1017',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      apiKey: 'test-key',
+      cacheKeepAliveSec: 0,
+    });
+    assert.equal(out.ok, true);
+    assert.equal(sawImageBlock, true);
+    assert.equal(reqCount, 3);
+  } finally {
+    srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
