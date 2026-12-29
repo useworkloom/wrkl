@@ -100,6 +100,7 @@ async function callChatCompletion({
   tools,
   effort,
   maxTokens,
+  sessionId = null,
   fetchImpl = fetch,
   timeoutMs = 180_000,
 }) {
@@ -114,12 +115,17 @@ async function callChatCompletion({
     tool_choice: 'auto',
     max_tokens: maxTokens,
   };
+  if (sessionId) {
+    body.prompt_cache_key = sessionId;
+    body.user = sessionId;
+  }
   if (effort && effort !== 'none' && effort !== 'default') {
     body.reasoning_effort = effort;
   }
 
   let lastErr = null;
   let droppedEffort = false;
+  let droppedCacheKey = false;
   let contentFilterRetries = 0;
 
   for (let attempt = 1; attempt <= 6; attempt++) {
@@ -139,6 +145,12 @@ async function callChatCompletion({
 
       const text = await res.text();
       if (!res.ok) {
+        // Some OpenAI-compatible servers reject `prompt_cache_key` with HTTP 400
+        if (res.status === 400 && body.prompt_cache_key && !droppedCacheKey && /prompt_cache_key|extra_forbidden|unrecognized|unsupported/i.test(text)) {
+          delete body.prompt_cache_key;
+          droppedCacheKey = true;
+          continue;
+        }
         // Some OpenAI-compatible servers reject `reasoning_effort` with HTTP 400
         if (res.status === 400 && body.reasoning_effort && !droppedEffort && /reasoning_effort|unknown|unrecognized|unsupported/i.test(text)) {
           delete body.reasoning_effort;
@@ -286,6 +298,7 @@ export async function runWrklExec({
       tools: TOOL_DEFINITIONS,
       effort,
       maxTokens,
+      sessionId: atif.sessionId,
       fetchImpl,
       timeoutMs: Math.min(180_000, Math.max(30_000, deadlineMs - Date.now())),
     });
