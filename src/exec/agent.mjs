@@ -24,7 +24,7 @@ Operating protocol:
 3. Root-cause engineering: make clean, minimal, accurate changes. Never hardcode test outputs, never delete or weaken existing tests, and never search online for solutions or hidden tests.
 4. Independent verification before finishing (mandatory):
    - After your final edit, run real end-to-end verification commands (build, unit tests, CLI execution, boundary/edge cases, exact output format checks).
-   - Check boundary conditions (< vs <=, empty inputs, permissions, file paths, exit codes, concurrent/error paths) — most bugs hide at boundaries.
+   - Re-read the original task instructions line by line and verify EVERY literal constraint (exact file paths, exact syntax/prefixes/flags, formatting, exit codes, and edge cases like < vs <= or empty inputs).
    - Only stop and report completion once every requirement is directly verified by tool output.
 5. Be concise and direct: avoid repeating failed commands verbatim; if something fails, diagnose the exact root cause before acting again.`;
 
@@ -186,7 +186,7 @@ export async function runWrklExec({
   apiKey,
   effort = null,
   maxSteps = 80,
-  maxTokens = 8192,
+  maxTokens = 16384,
   timeoutSec = 1500,
   maxCostUsd = 20,
   trajectoryPath = null,
@@ -235,6 +235,7 @@ export async function runWrklExec({
   // Deterministic discipline trackers (zero extra model calls)
   let hasMutatedSinceLastVerify = false;
   let verifyNudgeSent = false;
+  let emptyRetries = 0;
   const recentFailures = new Map(); // callHash -> count
   let finalMessage = '';
   let stopReason = 'max_steps';
@@ -281,6 +282,30 @@ export async function runWrklExec({
     messages.push(assistantRecord);
 
     if (toolCalls.length === 0) {
+      const textContent = String(msg.content ?? '').trim();
+
+      // Guard against truncated reasoning (finish_reason === 'length') or empty non-tool reply:
+      // NEVER treat a truncated or empty response as task completion.
+      if ((llm.finishReason === 'length' || !textContent) && emptyRetries < 3 && step < maxSteps && (deadlineMs - Date.now()) > 30_000) {
+        emptyRetries += 1;
+        atif.addAgentStep({
+          modelName: llm.model || model,
+          reasoningEffort: effort,
+          message: msg.content ?? '',
+          reasoningContent: msg.reasoning_content || null,
+          usage: llm.usage,
+          costUsd: stepCost,
+          extra: { finish_reason: llm.finishReason, wrkl_empty_or_truncated: true },
+        });
+        const cont = llm.finishReason === 'length'
+          ? '[wrkl-continue] Your previous response hit max_tokens before emitting tool calls or a final answer. Keep reasoning concise and execute the next concrete tool call now.'
+          : '[wrkl-continue] Your previous response was empty without calling any tools. Continue working and execute the required tool calls to complete and verify the task.';
+        messages.push({ role: 'user', content: cont });
+        atif.addUserStep(cont, { wrkl_gate: 'empty_or_length_continue' });
+        emitEvent({ type: 'wrkl_gate', gate: 'empty_or_length_continue', step, finishReason: llm.finishReason });
+        continue;
+      }
+
       // One-shot deterministic pre-finish verification gate:
       // If the agent mutated files and tried to stop without running a check afterward, nudge ONCE.
       if (hasMutatedSinceLastVerify && !verifyNudgeSent && step < maxSteps && (deadlineMs - Date.now()) > 30_000) {
@@ -293,7 +318,7 @@ export async function runWrklExec({
           usage: llm.usage,
           costUsd: stepCost,
         });
-        const nudge = '[wrkl-verify] You modified files without running a verification check afterward. Run a concrete command now to test your changes end-to-end (including boundary/edge cases), then summarize your verified result.';
+        const nudge = '[wrkl-verify] You modified files without running a verification check afterward. Re-read every literal requirement in the prompt (exact file paths, syntax, flags, output format) and run a concrete command now to verify your changes end-to-end, then summarize your verified result.';
         messages.push({ role: 'user', content: nudge });
         atif.addUserStep(nudge, { wrkl_gate: 'pre_finish_verify' });
         emitEvent({ type: 'wrkl_gate', gate: 'pre_finish_verify', step });
@@ -308,7 +333,7 @@ export async function runWrklExec({
         usage: llm.usage,
         costUsd: stepCost,
       });
-      finalMessage = String(msg.content ?? '').trim();
+      finalMessage = textContent;
       stopReason = 'completed';
       emitEvent({ type: 'completed', step, costUsd: atif.totals.costUsd });
       break;

@@ -180,3 +180,51 @@ test('wrkl exec agent: enforces pre-finish verification gate, preserves reasonin
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('wrkl exec agent: recovers cleanly from finish_reason=length / empty assistant turn instead of stopping early', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wrkl-exec-trunc-'));
+  let turn = 0;
+  const seenPrompts = [];
+
+  const srv = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      seenPrompts.push(parsed.messages);
+      turn += 1;
+      const reply = turn === 1
+        ? {
+            model: 'deepseek-v4.1-flash-1017',
+            choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '', reasoning_content: 'truncated thought...' } }],
+            usage: { prompt_tokens: 500, completion_tokens: 8192 },
+          }
+        : {
+            model: 'deepseek-v4.1-flash-1017',
+            choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Completed after continuation.' } }],
+            usage: { prompt_tokens: 600, completion_tokens: 20 },
+          };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(reply));
+    });
+  });
+
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  try {
+    const out = await runWrklExec({
+      workspaceDir: dir,
+      instruction: 'Check workspace.',
+      model: 'deepseek-v4.1-flash-1017',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      apiKey: 'test-key',
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.turns, 2);
+    assert.equal(out.finalMessage, 'Completed after continuation.');
+    assert.ok(seenPrompts[1].some((m) => m.role === 'user' && String(m.content).includes('[wrkl-continue]')));
+  } finally {
+    srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
