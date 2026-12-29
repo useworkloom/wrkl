@@ -331,6 +331,7 @@ export async function runWrklExec({
   let hasMutatedSinceLastVerify = false;
   let verifyNudgeSent = false;
   let budgetNoticeSent = false;
+  let viewImageCount = 0;
   let emptyRetries = 0;
   const recentFailures = new Map(); // callHash -> count
   let finalMessage = '';
@@ -477,7 +478,11 @@ export async function runWrklExec({
         hasMutatedSinceLastVerify = false;
       }
       if (res.imageUrl) {
+        viewImageCount += 1;
         pendingImages.push({ path: res.imagePath || 'image', url: res.imageUrl });
+        if (viewImageCount === 6 || (viewImageCount > 6 && viewImageCount % 6 === 0)) {
+          content = `${content}\n\nNote: You have called view_image ${viewImageCount} times individually. Combine multiple frames or crops into a single labeled contact-sheet grid PNG (or analyze numerically with Python/OpenCV) so you preserve turns and finish implementing your deliverable.`;
+        }
       }
 
       // Loop/thrash breaker on identical repeated failing commands (plain text, avoids false-positive prompt shields)
