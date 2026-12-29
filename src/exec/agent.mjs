@@ -272,7 +272,7 @@ export async function runWrklExec({
   baseUrl,
   apiKey,
   effort = null,
-  maxSteps = 100,
+  maxSteps = 200,
   maxTokens = 131072,
   timeoutSec = 3500,
   softBudgetSec = null,
@@ -350,15 +350,21 @@ export async function runWrklExec({
       break;
     }
 
-    // One-shot wall-clock budget notice (cache-preserving append, fires at most once)
+    // One-shot wall-clock OR step-budget wrap-up notice (cache-preserving append, fires at most once)
     const elapsedSec = (now - startedAt) / 1000;
     const remainingSecNow = Math.max(0, Math.round((deadlineMs - now) / 1000));
-    if (!budgetNoticeSent && effectiveSoftBudgetSec > 0 && elapsedSec >= effectiveSoftBudgetSec && remainingSecNow > 15 && step > 1) {
+    const softStepThreshold = Math.max(4, Math.floor(maxSteps * 0.78));
+    const timeHit = effectiveSoftBudgetSec > 0 && elapsedSec >= effectiveSoftBudgetSec && remainingSecNow > 15;
+    const stepHit = maxSteps >= 10 && step >= softStepThreshold;
+    if (!budgetNoticeSent && (timeHit || stepHit) && step > 1) {
       budgetNoticeSent = true;
-      const notice = `Time budget notice: ~${remainingSecNow}s remaining before hard timeout. Immediately write and verify your final required deliverable(s) on disk (exact paths, required syntax/exit statements, formatting, and correctness checks) before doing any further optimization or extra benchmarking.`;
+      const reasonText = timeHit
+        ? `~${remainingSecNow}s remaining before hard timeout`
+        : `${maxSteps - step} steps remaining before step limit`;
+      const notice = `Time budget notice: ${reasonText}. Immediately write and verify your final required deliverable(s) on disk (exact paths, required syntax/exit statements, formatting, and correctness checks) before doing any further optimization or extra benchmarking.`;
       messages.push({ role: 'user', content: notice });
-      atif.addUserStep(notice, { wrkl_gate: 'time_budget_wrapup', remaining_sec: remainingSecNow });
-      emitEvent({ type: 'wrkl_gate', gate: 'time_budget_wrapup', step, remainingSec: remainingSecNow });
+      atif.addUserStep(notice, { wrkl_gate: 'time_budget_wrapup', remaining_sec: remainingSecNow, remaining_steps: maxSteps - step });
+      emitEvent({ type: 'wrkl_gate', gate: 'time_budget_wrapup', step, remainingSec: remainingSecNow, remainingSteps: maxSteps - step });
     }
 
     compactHistoryIfNeeded(messages);
