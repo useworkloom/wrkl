@@ -576,7 +576,7 @@ export async function runDiffMutationGate({
   testFiles = null,
   testCommand = null,
   maxMutants = 6,
-  timeoutMs = 15_000,
+  timeoutMs = 60_000,
 } = {}) {
   const t0 = performance.now();
   const absRepo = resolve(repoDir || process.cwd());

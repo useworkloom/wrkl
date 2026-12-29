@@ -210,6 +210,7 @@ export const MCP_TOOLS = [
         testFiles: { type: 'array', items: { type: 'string' }, description: 'Optional repo-relative test file paths to run.' },
         testCommand: { type: 'string', description: 'Optional explicit shell test command to run in the isolated worktree.' },
         maxMutants: { type: 'number', description: 'Max surgical diff mutants to evaluate (default 6, max 20).' },
+        mutantTimeoutMs: { type: 'number', description: 'Per-mutant test timeout in ms (default 60000, max 180000).' },
       },
     },
   },
@@ -2208,6 +2209,7 @@ export async function handleJsonRpcAsync(plane, msg) {
         const baseSha = a.baseSha || task?.pow?.baseSha || 'HEAD~1';
         const commitSha = a.commitSha || task?.pow?.commitSha || 'HEAD';
         const maxMutants = Math.max(1, Math.min(20, Number(a.maxMutants) || 6));
+        const mutantTimeoutMs = Math.max(5000, Math.min(180_000, Number(a.mutantTimeoutMs) || 60_000));
         out = await runDiffMutationGate({
           repoDir: plane.repoDir || process.cwd(),
           baseSha,
@@ -2215,6 +2217,7 @@ export async function handleJsonRpcAsync(plane, msg) {
           testFiles: Array.isArray(a.testFiles) ? a.testFiles : null,
           testCommand: a.testCommand || null,
           maxMutants,
+          timeoutMs: mutantTimeoutMs,
         });
         if (task) {
           const fresh = plane.load();

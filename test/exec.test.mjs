@@ -44,6 +44,14 @@ test('wrkl exec tools: list, write, read, edit with hint, grep, bash, and arena 
     const okBash = await executeTool(dir, 'bash', { command: 'node -e "console.log(2+2)"' });
     assert.equal(okBash.ok, true);
     assert.match(okBash.output, /4/);
+
+    // Detached background server holding stdout open MUST NOT hang bash tool
+    const t0 = Date.now();
+    const bgBash = await executeTool(dir, 'bash', { command: 'node -e "setTimeout(() => {}, 15000)" & echo BG_STARTED' });
+    const bgMs = Date.now() - t0;
+    assert.equal(bgBash.ok, true);
+    assert.match(bgBash.output, /BG_STARTED/);
+    assert.ok(bgMs < 3000, `Expected background bash to return in <3s, took ${bgMs}ms`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -158,9 +166,9 @@ test('wrkl exec agent: enforces pre-finish verification gate, preserves reasonin
     const turn2Assistant = receivedRequests[1].messages.find((m) => m.role === 'assistant');
     assert.equal(turn2Assistant.reasoning_content, 'Need to replace a - b with a + b.');
 
-    // Verify wrkl-verify nudge was injected before turn 3
-    const turn3Nudge = receivedRequests[2].messages.find((m) => m.role === 'user' && String(m.content).includes('[wrkl-verify]'));
-    assert.ok(turn3Nudge, 'Expected [wrkl-verify] pre-finish gate nudge');
+    // Verify pre-finish verification nudge was injected before turn 3
+    const turn3Nudge = receivedRequests[2].messages.find((m) => m.role === 'user' && String(m.content).includes('re-read every literal requirement'));
+    assert.ok(turn3Nudge, 'Expected pre-finish verification nudge');
 
     // Verify file was actually fixed
     assert.match(readFileSync(join(dir, 'app.py'), 'utf8'), /return a \+ b/);
@@ -222,7 +230,7 @@ test('wrkl exec agent: recovers cleanly from finish_reason=length / empty assist
     assert.equal(out.ok, true);
     assert.equal(out.turns, 2);
     assert.equal(out.finalMessage, 'Completed after continuation.');
-    assert.ok(seenPrompts[1].some((m) => m.role === 'user' && String(m.content).includes('[wrkl-continue]')));
+    assert.ok(seenPrompts[1].some((m) => m.role === 'user' && String(m.content).includes('output token limit')));
   } finally {
     srv.close();
     rmSync(dir, { recursive: true, force: true });

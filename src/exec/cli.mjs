@@ -77,4 +77,4 @@ const summary = await runWrklExec({
 });
 
 console.log(JSON.stringify(summary, null, 2));
-if (!summary.ok && summary.stopReason !== 'max_steps') process.exit(1);
+process.exit(!summary.ok && summary.stopReason !== 'max_steps' ? 1 : 0);

@@ -158,17 +158,28 @@ export const TOOL_DEFINITIONS = [
   },
 ];
 
-function execProcess(cmd, args, { cwd, timeoutMs = 120000, env }) {
+function execProcess(cmd, args, { cwd, timeoutMs = 180000, env }) {
   return new Promise((resolveDone) => {
     const child = spawn(cmd, args, {
       cwd,
       env: env || process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
     });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let settled = false;
     const maxBuf = 2 * 1024 * 1024;
+
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { child.stdout?.destroy(); } catch { /* ignore */ }
+      try { child.stderr?.destroy(); } catch { /* ignore */ }
+      resolveDone({ code: code ?? (timedOut ? 124 : 1), stdout, stderr, timedOut });
+    };
 
     child.stdout.on('data', (chunk) => {
       if (stdout.length < maxBuf) stdout += chunk.toString('utf8');
@@ -179,20 +190,26 @@ function execProcess(cmd, args, { cwd, timeoutMs = 120000, env }) {
 
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      try { process.kill(-child.pid, 'SIGTERM'); } catch {
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      }
       setTimeout(() => {
-        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        try { process.kill(-child.pid, 'SIGKILL'); } catch {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        }
+        finish(124);
       }, 2000).unref();
     }, timeoutMs);
 
     child.on('error', (err) => {
-      clearTimeout(timer);
-      resolveDone({ code: 1, stdout, stderr: `${stderr}\n${err.message}`.trim(), timedOut });
+      stderr = `${stderr}\n${err.message}`.trim();
+      finish(1);
     });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolveDone({ code: code ?? (timedOut ? 124 : 1), stdout, stderr, timedOut });
+    // Resolve cleanly when bash exits even if a background daemon inherited stdout/stderr pipes
+    child.on('exit', (code) => {
+      setTimeout(() => finish(code), 250).unref();
     });
+    child.on('close', (code) => finish(code));
   });
 }
 
