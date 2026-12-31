@@ -46,6 +46,7 @@ export function detectVerifyCommand(repoDir) {
   if (existsSync(join(repoDir, 'pom.xml'))) return 'mvn test';
   if (existsSync(join(repoDir, 'build.gradle')) || existsSync(join(repoDir, 'build.gradle.kts'))) return './gradlew test';
   if (existsSync(join(repoDir, 'Gemfile'))) return 'bundle exec rspec';
+  if (existsSync(join(repoDir, 'mix.exs'))) return 'mix test';
   if (existsSync(join(repoDir, 'package.json'))) {
     try {
       const pkg = JSON.parse(readFileSync(join(repoDir, 'package.json'), 'utf8'));

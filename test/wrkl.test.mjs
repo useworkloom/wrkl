@@ -76,6 +76,27 @@ test('detectVerifyCommand auto-detects Turborepo, Go, and Python projects', () =
   }
 });
 
+test('detectVerifyCommand and CLI init detect Elixir Mix projects', () => {
+  const dir = makeTmpDir('wrkl-elixir-');
+  try {
+    fs.writeFileSync(path.join(dir, 'mix.exs'), 'defmodule Demo.MixProject do\n  use Mix.Project\nend\n');
+    assert.equal(detectVerifyCommand(dir), 'mix test');
+
+    // A Phoenix project may also have JavaScript test scripts.
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'echo js' } }));
+    assert.equal(detectVerifyCommand(dir), 'mix test');
+
+    execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+    const binPath = path.resolve(import.meta.dirname, '..', 'bin', 'wrkl.mjs');
+    const out = execFileSync(process.execPath, [binPath, 'init', '--dir', dir], { encoding: 'utf8' });
+    assert.match(out, /Detected verify command: mix test/);
+    const cfg = JSON.parse(fs.readFileSync(path.join(dir, 'wrkl.config.json'), 'utf8'));
+    assert.equal(cfg.refinery.verifyCommand, 'mix test');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('CLI `wrkl init` scaffolds wrkl.config.json, .env.example, and .wrkl/registry on a clean repo', () => {
   const dir = makeTmpDir('wrkl-init-');
   try {

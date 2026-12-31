@@ -36,7 +36,7 @@ Opens the local workspace at **`http://127.0.0.1:4310`** with seeded parallel ag
 ### Initialize in Any Git Repo & Connect Your Agent
 
 ```bash
-npx github:useworkloom/wrkl init   # Auto-detects TS, Rust, Go, Python, Java, Swift, Ruby
+npx github:useworkloom/wrkl init   # Auto-detects TS, Rust, Go, Python, Java, Swift, Ruby, Elixir
 npx github:useworkloom/wrkl up     # Starts local Studio + HTTP MCP (/mcp) + Merge Queue
 ```
 
@@ -177,7 +177,7 @@ Pin broken UI elements (even inside hover states), capture 90-second rolling DOM
 
 ## Contributing & Verification
 
-We have beginner-friendly **[good first issues](https://github.com/useworkloom/wrkl/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)** (Elixir auto-detect, Windsurf/Zed snippets, Slack/Discord webhooks, Ollama cost presets, Windows Watchdog) and **[GitHub Discussions](https://github.com/useworkloom/wrkl/discussions)** open.
+We have beginner-friendly **[good first issues](https://github.com/useworkloom/wrkl/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)** (Windsurf/Zed snippets, Slack/Discord webhooks, Ollama cost presets, Windows Watchdog) and **[GitHub Discussions](https://github.com/useworkloom/wrkl/discussions)** open.
 
 ```bash
 npm run verify

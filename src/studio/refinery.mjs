@@ -1,7 +1,7 @@
 /**
  * Refinery — deterministic serialized merge queue + Sprint-Complete Verification Gate.
  * 1. Merges accepted (`closed`) tasks with a PoW commitSha one at a time onto the integration branch.
- * 2. Runs the repo's configured `refinery.verifyCommand` (polyglot: TS/JS, Rust, Go, Python, Java, Swift, Ruby)
+ * 2. Runs the repo's configured `refinery.verifyCommand` (polyglot: TS/JS, Rust, Go, Python, Java, Swift, Ruby, Elixir)
  *    and rolls back cleanly to `preMergeSha` on failure so trunk stays 100% green.
  * 3. On merge conflict: aborts cleanly, routes task to `needs_lead`, and posts MERGE_CONFLICT mail.
  * 4. When all coding/review/triage work is done and conflicts === 0: automatically runs the configured
